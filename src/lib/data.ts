@@ -495,61 +495,97 @@ export async function getClientsWithGoals(
     tiposDeConversaoDaCarteira(),
   ]);
 
-  return Promise.all(
-    clients.map(async (client) => {
-      const goal = goals.get(client.id) ?? null;
+  /* A JANELA É POR CLIENTE — cada um tem o período da sua meta —, então
+     a busca em lote precisa de dois passos: descobrir todas as janelas e
+     depois buscar a UNIÃO delas numa consulta só, recortando cada
+     cliente pela sua.
 
-      /* Com mês escolhido, a janela é o mês — não o período da meta.
-         Do contrário, um mês sem meta cairia no mês corrente e o card
-         mostraria número de agosto sob o rótulo de julho. */
-      const start = periodo?.start ?? goal?.period_start ?? monthStartISO();
-      /* NUNCA ALÉM DE HOJE, e isso é rótulo, não aritmética.
-         ---------------------------------------------------------------
-         A meta vigente vai até o último dia do mês, então em 28/08 esta
-         janela terminava em 31/08. A soma não muda — não há linha de
-         dia que não aconteceu —, mas `period` é o que a estação de
-         comando usa para ABRIR, e ela carimba a janela na capa do PDF e
-         na mensagem do WhatsApp. Sem truncar, quem gerasse sem trocar o
-         período mandaria ao cliente o mês inteiro com três dias que
-         ainda não existiam: o mês fechado, anunciado antes de fechar. */
-      const fimBruto = periodo?.end ?? goal?.period_end ?? todayISO();
-      const hoje = todayISO();
-      const end = fimBruto > hoje ? hoje : fimBruto;
+     Antes era uma consulta por cliente DENTRO do laço: 39 idas ao banco
+     nesta carteira, e esta função serve /clientes, /relatorios e
+     /clientes/encerrados. O laço é `Promise.all`, então o custo nunca
+     foi a ordem — era a quantidade. Mesmo diagnóstico da /performance,
+     medido em 22/09/2026.
 
-      const rows = await getMetrics(client.id, start, end);
-      const totals = sumMetrics(rows, tiposPorCliente.get(client.id));
+     O recorte em memória dá o MESMO conjunto que `getMetrics` daria:
+     ela filtra por `metric_date` entre start e end, que é o filtro
+     aplicado linha a linha lá embaixo. */
+  const janelas = clients.map((client) => {
+    const goal = goals.get(client.id) ?? null;
 
-      /* O segmento diz o padrão; a meta gravada diz a verdade. Sem meta
-         no período cai no padrão do segmento, que é o que o card sem
-         meta precisa para rotular o número que mostra. */
-      const metric = goalMetricFor(client.segment, goal?.results_metric);
+    /* Com mês escolhido, a janela é o mês — não o período da meta.
+       Do contrário, um mês sem meta cairia no mês corrente e o card
+       mostraria número de agosto sob o rótulo de julho. */
+    const start = periodo?.start ?? goal?.period_start ?? monthStartISO();
+    /* NUNCA ALÉM DE HOJE, e isso é rótulo, não aritmética.
+       -------------------------------------------------------------
+       A meta vigente vai até o último dia do mês, então em 28/08 esta
+       janela terminava em 31/08. A soma não muda — não há linha de
+       dia que não aconteceu —, mas `period` é o que a estação de
+       comando usa para ABRIR, e ela carimba a janela na capa do PDF e
+       na mensagem do WhatsApp. Sem truncar, quem gerasse sem trocar o
+       período mandaria ao cliente o mês inteiro com três dias que
+       ainda não existiam: o mês fechado, anunciado antes de fechar. */
+    const fimBruto = periodo?.end ?? goal?.period_end ?? todayISO();
+    const hoje = todayISO();
+    return { client, goal, start, end: fimBruto > hoje ? hoje : fimBruto };
+  });
 
-      return {
-        client,
+  const inicioDaUniao = janelas.reduce<string | null>(
+    (menor, j) => (menor === null || j.start < menor ? j.start : menor),
+    null,
+  );
+  const fimDaUniao = janelas.reduce<string | null>(
+    (maior, j) => (maior === null || j.end > maior ? j.end : maior),
+    null,
+  );
+
+  const metricasPorCliente =
+    inicioDaUniao && fimDaUniao
+      ? await metricasDaCarteira(
+          clients.map((c) => c.id),
+          inicioDaUniao,
+          fimDaUniao,
+        )
+      : new Map<string, DailyMetric[]>();
+
+  /* Sem `Promise.all`: não sobrou nada a esperar aqui dentro — o banco
+     já foi consultado, uma vez, acima. */
+  return janelas.map(({ client, goal, start, end }) => {
+    const rows = (metricasPorCliente.get(client.id) ?? []).filter(
+      (m) => m.metric_date >= start && m.metric_date <= end,
+    );
+    const totals = sumMetrics(rows, tiposPorCliente.get(client.id));
+
+    /* O segmento diz o padrão; a meta gravada diz a verdade. Sem meta
+       no período cai no padrão do segmento, que é o que o card sem
+       meta precisa para rotular o número que mostra. */
+    const metric = goalMetricFor(client.segment, goal?.results_metric);
+
+    return {
+      client,
+      goal,
+      metric,
+      computedSpendCents: totals.spendCents,
+      computedResults: totals.conversions,
+      computedRevenueCents: totals.revenueCents,
+      computedOrigem: {
+        spendCents: totals.origem.spendCents,
+        conversions: totals.origem.conversions,
+        revenueCents: totals.origem.revenueCents,
+      },
+      computedGoalValue: goalExecutedFrom(metric, totals),
+      trend: buildTrend(rows).map((p) => p.spend),
+      linhasDeMetrica: rows.length,
+      period: { start, end },
+      progress: buildGoalProgress({
         goal,
         metric,
         computedSpendCents: totals.spendCents,
-        computedResults: totals.conversions,
+        computedConversions: totals.conversions,
         computedRevenueCents: totals.revenueCents,
-        computedOrigem: {
-          spendCents: totals.origem.spendCents,
-          conversions: totals.origem.conversions,
-          revenueCents: totals.origem.revenueCents,
-        },
-        computedGoalValue: goalExecutedFrom(metric, totals),
-        trend: buildTrend(rows).map((p) => p.spend),
-        linhasDeMetrica: rows.length,
-        period: { start, end },
-        progress: buildGoalProgress({
-          goal,
-          metric,
-          computedSpendCents: totals.spendCents,
-          computedConversions: totals.conversions,
-          computedRevenueCents: totals.revenueCents,
-        }),
-      };
-    }),
-  );
+      }),
+    };
+  });
 }
 
 /**
