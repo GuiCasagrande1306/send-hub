@@ -24,6 +24,7 @@ import {
 } from "@/lib/date-br";
 import type {
   AdCreative,
+  AdPlatform,
   AgencyContract,
   Client,
   ClientFinancials,
@@ -466,6 +467,91 @@ export interface ClientWithGoal {
    * divergência de hidratação no marcador de ritmo.
    */
   progress: ReturnType<typeof buildGoalProgress>;
+}
+
+/** Uma integração de mídia que precisa de mão humana. */
+export interface IntegracaoComProblema {
+  clienteNome: string;
+  slug: string;
+  plataforma: AdPlatform;
+  motivo: "token" | "conta" | "erro" | "parada";
+  /** Último dado bom. `null` = nunca sincronizou. */
+  ate: string | null;
+}
+
+/**
+ * Integrações de conta ativa/onboarding que pararam de trazer número.
+ *
+ * POR QUE ISTO PRECISOU EXISTIR. Varredura da carteira da Send em
+ * 10/12/2026: 28 de 40 clientes com o Meta em `auth_expired` — alguém
+ * trocou a senha do Facebook e isso invalida de uma vez todo token
+ * emitido para aquele usuário. O Google da Biank estava vencido desde
+ * 09/10. O cron rodava e falhava todo dia desde então, e NADA na tela
+ * dizia isso: o erro ficava gravado em `sync_error`, visível só dentro
+ * do modal de Configurar, que ninguém abre para ver métrica.
+ *
+ * O painel seguia mostrando os números da última sincronização boa com
+ * a mesma cara de dado fresco. Relatório gerado nesse estado sai com
+ * número velho para o cliente final, sem nada indicando isso.
+ *
+ * Quatro sinais, na ordem em que pedem ação: token vencido
+ * (reautorizar), conta não escolhida depois do OAuth (`pending:`),
+ * qualquer outro erro, e sync parado há mais de 2 dias sem erro
+ * gravado — este último pega a falha que não grava motivo.
+ */
+export async function getIntegracoesComProblema(): Promise<
+  IntegracaoComProblema[]
+> {
+  if (isDemoMode) return [];
+
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("client_integrations")
+    .select(
+      "platform, external_account_id, sync_error, last_synced_at, clients!inner(name, slug, status)",
+    )
+    .eq("is_active", true)
+    .in("clients.status", ["active", "onboarding"]);
+
+  /* Erro do banco não vira lista vazia: um bloco que some em silêncio
+     diria "está tudo bem" justamente quando não dá para saber. */
+  if (error) throw error;
+
+  const limite = Date.now() - 2 * 86_400_000;
+  const lista: IntegracaoComProblema[] = [];
+
+  for (const i of (data ?? []) as unknown as {
+    platform: AdPlatform;
+    external_account_id: string | null;
+    sync_error: string | null;
+    last_synced_at: string | null;
+    clients: { name: string; slug: string };
+  }[]) {
+    const conta = i.external_account_id ?? "";
+    const motivo = conta.startsWith("pending:")
+      ? "conta"
+      : i.sync_error?.startsWith("[auth_expired]")
+        ? "token"
+        : i.sync_error
+          ? "erro"
+          : !i.last_synced_at || new Date(i.last_synced_at).getTime() < limite
+            ? "parada"
+            : null;
+
+    if (!motivo) continue;
+
+    lista.push({
+      clienteNome: i.clients.name,
+      slug: i.clients.slug,
+      plataforma: i.platform,
+      motivo,
+      ate: i.last_synced_at,
+    });
+  }
+
+  return lista.sort((a, b) =>
+    a.clienteNome.localeCompare(b.clienteNome, "pt-BR"),
+  );
 }
 
 /**

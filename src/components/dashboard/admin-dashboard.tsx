@@ -12,6 +12,7 @@ import { GoalHealthChart } from "./goal-health-chart";
 import { StatCard } from "./stat-card";
 import { AgencyTrendChart } from "./agency-trend-chart";
 import { SyncButton } from "@/components/admin/sync-button";
+import { SaudeDasIntegracoes } from "./saude-das-integracoes";
 import { PageContainer, PageHeader } from "@/components/layout/page-header";
 import { getAgencyDashboard, getAgencyOverview } from "@/lib/data";
 import { formatCurrency, formatNumber } from "@/lib/format";
@@ -48,6 +49,12 @@ export async function AdminDashboard({ user }: { user: Profile }) {
         description="Torre de controle: a operação da agência inteira."
         actions={<SyncButton />}
       />
+
+      {/* ANTES DOS KPIs, de propósito: os cartões abaixo somam
+          `daily_metrics`, e uma integração parada congela essa soma sem
+          mudar a aparência dela. Quem lê o número precisa saber disso
+          antes de ler o número, não depois. */}
+      <SaudeDasIntegracoes />
 
       {/* KPIs ---------------------------------------------------------- */}
       <div className="mt-7 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4">

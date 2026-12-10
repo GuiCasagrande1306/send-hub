@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Settings2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -45,7 +46,16 @@ export function ClientSettingsDialog({
   integrations: IntegrationStatus[];
   segment: ClientSegment;
 }) {
-  const [aberto, setAberto] = useState(false);
+  /* `?configurar=1` ABRE O DIÁLOGO, e existe para o bloco de
+     "Integrações com problema" do painel levar direto ao lugar de
+     agir. Sem isto o botão de lá cairia na ficha do cliente, no mesmo
+     lugar que o nome — e quem clicasse teria de procurar o Configurar
+     na mão, que é o passo que o bloco existe para poupar.
+
+     Estado inicial, não efeito: o diálogo abre já na primeira
+     renderização, sem o piscar de abrir depois que a tela montou. */
+  const parametros = useSearchParams();
+  const [aberto, setAberto] = useState(() => parametros.get("configurar") !== null);
 
   const pendentes = integrations.filter((i) => !i.connected).length;
 
